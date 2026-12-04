@@ -15,6 +15,18 @@ import { z } from "zod";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const FILES = ["index.html", "audio.json", "clips.json", "icons.json", "notes.md", "brand.json", "captions.json", "blocks.json"];
+const COMP_RE = /^compositions\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.html$/;
+const HF_BLOCK_RE = /^(?:(?:blocks|components)\/)?[a-z0-9][a-z0-9-]{0,63}$/;
+const projectFileSchema = z
+  .string()
+  .refine((f) => FILES.includes(f) || COMP_RE.test(f), {
+    message: `File must be one of ${FILES.join(", ")}, or compositions/<word>.html (HyperFrames projects only).`,
+  })
+  .describe(`Which content file (${FILES.join(", ")}, or compositions/<word>.html in HyperFrames projects)`);
+const fileUrl = (projectId, file) =>
+  file.startsWith("compositions/")
+    ? `/api/projects/${projectId}/files/compositions/${file.slice("compositions/".length)}`
+    : `/api/projects/${projectId}/files/${file}`;
 const UNPAID_STEPS = ["place-lines", "build-icons", "build-clips", "make-sfx", "render", "audio", "cut", "final", "transcribe", "beats", "captions", "reframe", "export"];
 const EXPORT_PRESETS = ["whatsapp", "phone", "social", "youtube", "feed"];
 const COVER_SHAPES = ["9:16", "16:9", "1:1", "4:5"];
@@ -134,14 +146,17 @@ export const videoCreateProjectTool = tool(
   "video_create_project",
   "Create a Video Studio project",
   "Create a new project folder in motion-designs and copy the vetted pipeline scripts into it from Caleb's template project. " +
+    "Pass engine='hyperframes' and the name of a published HyperFrames template (from video_list_hf_blocks) to start a HyperFrames project. " +
     "New projects start as client projects, so the cloned voice stays locked until Caleb marks one as his own channel.",
   {
     name: z.string().min(1).max(80).describe("Display name"),
     folder: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/).describe("Folder name: lowercase letters, digits and hyphens"),
+    engine: z.enum(["motion", "hyperframes"]).optional().describe("Project engine: motion (default) or hyperframes"),
+    template: z.string().min(1).max(60).optional().describe("For engine=hyperframes: name of a published HyperFrames template"),
   },
-  async ({ name, folder }) => {
-    const { project } = await studio("POST", "/api/projects", { name, folder });
-    const scaffold = await studio("POST", `/api/projects/${project.id}/scaffold`);
+  async ({ name, folder, engine, template }) => {
+    const { project } = await studio("POST", "/api/projects", { name, folder, ...(engine ? { engine } : {}) });
+    const scaffold = await studio("POST", `/api/projects/${project.id}/scaffold`, template ? { template } : undefined);
     return { project, scriptsCopied: scaffold.copied, template: scaffold.template };
   }
 );
@@ -169,10 +184,10 @@ export const videoUpdateProjectTool = tool(
 export const videoReadFileTool = tool(
   "video_read_file",
   "Read a project content file",
-  `Read one of a project's content files: ${FILES.join(", ")}. No other file can be read.`,
-  { projectId, file: z.enum(FILES).describe("Which content file") },
+  `Read one of a project's content files: ${FILES.join(", ")} (or compositions/<word>.html in HyperFrames projects). No other file can be read.`,
+  { projectId, file: projectFileSchema },
   async ({ projectId, file }) => {
-    const r = await studio("GET", `/api/projects/${projectId}/files/${file}`);
+    const r = await studio("GET", fileUrl(projectId, file));
     return quoted(`${file} in the project folder`, r.content);
   }
 );
@@ -180,7 +195,8 @@ export const videoReadFileTool = tool(
 export const videoWriteFileTool = tool(
   "video_write_file",
   "Write a project content file",
-  `Replace one of a project's content files (${FILES.join(", ")}) with new text, up to 2 MB. index.html is the page with the scenes. ` +
+  `Replace one of a project's content files (${FILES.join(", ")}, or compositions/<word>.html in HyperFrames projects) with new text, up to 2 MB (300 KB and at most 40 files for compositions/). index.html is the page with the scenes. ` +
+    "In HyperFrames projects, never add CDN links or run npx; use only accepted library blocks (video_list_hf_blocks / video_add_hf_block); compositions cannot contain external URLs (http, https, // or ..) or base, iframe, object or embed elements. " +
     "Scripts cannot be written. Use video_set_script_lines for voice lines rather than rewriting audio.json, so changed lines are re-voiced. " +
     "The page must set window.__seek(t) and window.__meta { duration, fps, width, height } so the studio can preview and render it, and should list its " +
     "on-screen graphics as window.__graphics = [{ label, kind, t, d }] (seconds; kind is one of lower-third, text, icons, broll, cta) so they show as " +
@@ -223,13 +239,43 @@ export const videoWriteFileTool = tool(
     "not cropped; the studio then lists all four layouts for the piece.",
   {
     projectId,
-    file: z.enum(FILES).describe("Which content file"),
-    content: z.string().max(2 * 1024 * 1024).describe("The full new content of the file"),
+    file: projectFileSchema,
+    content: z.string().max(2 * 1024 * 1024).describe("The full new content of the file (300 KB max for compositions/<word>.html)"),
   },
   async ({ projectId, file, content }) => {
-    const r = await studio("PUT", `/api/projects/${projectId}/files/${file}`, { content });
+    if (COMP_RE.test(file) && Buffer.byteLength(content) > 300 * 1024) {
+      throw new Error("Composition files are limited to 300 KB.");
+    }
+    const r = await studio("PUT", fileUrl(projectId, file), { content });
     return `Wrote ${file} (${Buffer.byteLength(content).toLocaleString()} bytes).` + (r && r.warning ? ` ${r.warning}` : "");
   }
+);
+
+export const videoListHfBlocksTool = tool(
+  "video_list_hf_blocks",
+  "List accepted HyperFrames blocks",
+  "Read-only list of ACCEPTED entries in Caleb's HyperFrames block library (name, kind, title, description, duration, width, height, fonts, tags, variables) " +
+    "plus the names of published HyperFrames templates that video_create_project can start from. Never fetches from the registry or runs the HyperFrames CLI.",
+  {},
+  async () => {
+    const r = await studio("GET", "/api/hf-library/blocks");
+    return quoted("accepted HyperFrames blocks and published HyperFrames templates", {
+      blocks: r.blocks || [],
+      templates: r.templates || [],
+    });
+  }
+);
+
+export const videoAddHfBlockTool = tool(
+  "video_add_hf_block",
+  "Add an accepted HyperFrames block",
+  "Copy one ACCEPTED, hash-checked HyperFrames block from Caleb's library into a HyperFrames project's compositions/ folder by name (e.g. 'code-highlight' or 'blocks/code-highlight'). " +
+    "Never accepts a path or URL, refuses if the target file already exists, and works only on HyperFrames projects.",
+  {
+    projectId,
+    name: z.string().regex(HF_BLOCK_RE).describe("Accepted block name, e.g. code-highlight or blocks/code-highlight"),
+  },
+  async ({ projectId, name }) => studio("POST", `/api/projects/${projectId}/hf-blocks`, { name })
 );
 
 export const videoSetScriptLinesTool = tool(
@@ -435,6 +481,8 @@ export const videoStudioTools = [
   videoUpdateProjectTool,
   videoReadFileTool,
   videoWriteFileTool,
+  videoListHfBlocksTool,
+  videoAddHfBlockTool,
   videoSetScriptLinesTool,
   videoRequestVoiceLinesTool,
   videoQueueJobTool,
