@@ -27,6 +27,7 @@
 
       <nav class="side-nav" aria-label="Dashboard">
         <button class="side-link is-active" data-view="overview" aria-current="page">Overview</button>
+        <button class="side-link" data-view="incidents">Incident queue</button>
         <button class="side-link" data-view="clients">Clients</button>
         <button class="side-link" data-view="runs">Agent runs</button>
         <button class="side-link" data-view="pricing">Pricing</button>
@@ -80,6 +81,7 @@
               <span class="queue-count" id="attention-count">0</span>
             </div>
             <div class="attention-list" id="attention-list"></div>
+            <button class="text-button" type="button" data-jump-view="incidents">Open incident queue <span aria-hidden="true">&rarr;</span></button>
           </div>
 
           <div class="card activity-card">
@@ -87,6 +89,50 @@
             <div class="activity-list" id="overview-activity"></div>
             <button class="text-button" type="button" data-jump-view="runs">View all agent runs <span aria-hidden="true">&rarr;</span></button>
           </div>
+        </div>
+      </section>
+
+      <!-- incident review -->
+      <section class="view" id="view-incidents">
+        <div class="page-head">
+          <div>
+            <p class="eyebrow">Operations desk</p>
+            <h1>Incident queue</h1>
+            <p>Review what needs attention, the evidence, and the suggested next step. Nothing is sent or fixed automatically.</p>
+          </div>
+          <button class="btn btn-primary" id="incident-toggle" type="button" aria-controls="incident-form">Log a signal</button>
+        </div>
+        <form class="record-form" id="incident-form" hidden>
+          <div class="form-heading">
+            <div><span class="form-kicker">Evidence-backed entry</span><h2>Log a signal</h2></div>
+            <p>Failed OpsKeep runs appear automatically. Log outside notices here; there’s no live inbox or deployment feed in this queue.</p>
+          </div>
+          <div class="form-fields">
+            <div class="field"><label for="incident-title">What happened?</label><input id="incident-title" name="title" maxlength="120" required></div>
+            <div class="field"><label for="incident-source">Source</label><input id="incident-source" name="source" maxlength="60" placeholder="GitHub, registrar, billing provider" required></div>
+            <div class="field"><label for="incident-kind">Category</label><select id="incident-kind" name="kind"><option value="deployment">Deployment</option><option value="domain">Domain</option><option value="invoice">Invoice or payment</option><option value="other">Other</option></select></div>
+            <div class="field"><label for="incident-severity">Priority</label><select id="incident-severity" name="severity"><option value="medium">Medium</option><option value="high">High</option><option value="low">Low</option></select></div>
+            <div class="field"><label for="incident-reference">Event reference <span>Optional</span></label><input id="incident-reference" name="reference" maxlength="140"><small>Use the same run, renewal, or invoice reference to avoid duplicates.</small></div>
+            <div class="field"><label for="incident-date">Due date <span>Optional</span></label><input id="incident-date" name="dueDate" type="date"></div>
+            <div class="field field-span-2"><label for="incident-evidence">Evidence</label><textarea id="incident-evidence" name="evidence" maxlength="700" rows="3" required placeholder="What did the source confirm?"></textarea><small>Summarize the relevant facts. Don’t paste passwords, tokens, or card details.</small></div>
+            <div class="field"><label for="incident-url">HTTPS source link <span>Optional</span></label><input id="incident-url" name="sourceUrl" type="url" maxlength="500"></div>
+            <div class="field"><label for="incident-owner">Suggested owner <span>Optional</span></label><input id="incident-owner" name="owner" maxlength="80"></div>
+            <div class="field field-span-2"><label for="incident-next">Suggested next step <span>Optional</span></label><input id="incident-next" name="nextStep" maxlength="280"></div>
+          </div>
+          <div class="form-submit"><span>Saving an entry only adds it to your review queue.</span><button class="btn btn-primary" type="submit">Add to queue</button></div>
+        </form>
+        <div class="card incident-card">
+          <div class="card-head incident-controls">
+            <div><p class="eyebrow">Your shortlist</p><h2>Needs a decision</h2></div>
+            <label class="incident-filter" for="incident-filter"><span>Show</span>
+              <select id="incident-filter">
+                <option value="active">Not resolved</option><option value="open">Needs review</option>
+                <option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="all">All incidents</option>
+              </select>
+            </label>
+          </div>
+          <p class="incident-summary" id="incident-summary" role="status" aria-live="polite"></p>
+          <div class="incident-list" id="incident-list"></div>
         </div>
       </section>
 

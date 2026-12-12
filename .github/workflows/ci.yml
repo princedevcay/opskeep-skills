@@ -15,3 +15,5 @@ jobs:
           node-version: 20
       - run: npm run lint:skills
       - run: npm run test:evals
+      - run: npm ci --prefix admin
+      - run: npm test --prefix admin

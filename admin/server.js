@@ -47,6 +47,7 @@ import { hashPassword, verifyPassword } from "./auth.js";
 import { providerCatalog, providerModel, verifyProviderKey, runProvider, withProviderRetry } from "./providers.js";
 import { ensurePricing, getModelPricing, setModelPricing, removeModelPricing, computeCostUSD } from "./pricing.js";
 import { renderBillingSummaryPdf } from "./billingPdf.js";
+import { listIncidents, recordSignal, reviewIncident, validateSignal } from "./incidents.js";
 
 const USERNAME = process.env.OPSKEEP_ADMIN_USERNAME || "owner";
 const PASSWORD = process.env.OPSKEEP_ADMIN_PASSWORD || crypto.randomBytes(6).toString("hex");
@@ -380,6 +381,36 @@ async function handleApi(req, res, pathname) {
 
   const data = load();
   const respond = (code, obj) => json(res, code, obj);
+
+  // incident review: local decisions only; never fetch source links or trigger actions.
+  const incidentPath = /^\/api\/incidents\/((?:notice|run)-[a-f0-9]{24})$/.exec(pathname);
+  if (pathname === "/api/incidents" && method === "GET") {
+    json(res, 200, { incidents: listIncidents(data) }, { "Cache-Control": "no-store" });
+    return;
+  }
+  if ((pathname === "/api/incidents" && method === "POST") || (incidentPath && method === "PATCH")) {
+    const origin = req.headers.origin;
+    if ((origin && !["http", "https"].some((scheme) => origin === `${scheme}://${req.headers.host}`)) ||
+        req.headers["sec-fetch-site"] === "cross-site") {
+      respond(403, { error: "Use the dashboard to change the review queue." });
+      return;
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")) {
+      respond(415, { error: "Send a JSON body." });
+      return;
+    }
+    const body = await readBody(req);
+    if (method === "POST") {
+      let signal;
+      try { signal = validateSignal(body); } catch (err) { respond(400, { error: err.message }); return; }
+      const result = recordSignal(signal);
+      respond(result.duplicate ? 200 : 201, result);
+    } else {
+      const result = reviewIncident(load(), incidentPath[1], body?.status, user);
+      respond(result.code || 200, result);
+    }
+    return;
+  }
 
   // clients
   if (pathname === "/api/clients" && method === "GET") {
