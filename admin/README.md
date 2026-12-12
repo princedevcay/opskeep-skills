@@ -29,6 +29,7 @@ there.
 | `OPSKEEP_ADMIN_PORT` | `8377` | Port to listen on. |
 | `OPSKEEP_ADMIN_HOST` | `127.0.0.1` | Bind address (local-only by default). |
 | `OPSKEEP_STORE_FILE` | `~/.opskeep/registry.json` | Shared JSON store, same default and variable name as [`mcp-server`](../mcp-server#persistence). Point both at the same path to share one client/key/credit registry. |
+| `OPSKEEP_INCIDENTS_FILE` | `<registry path>.incidents.json` | Local incident signals and review decisions, stored separately from the MCP registry. |
 | `OPSKEEP_KEY_ENCRYPTION_SECRET` | none | **Required** (24+ characters) before saving a provider key. Encrypts keys at rest (AES-256-GCM, see [`secrets.js`](secrets.js)). Use the same value here and on the MCP server if both write to the same store file, so either side can decrypt a key the other recorded. |
 | `OPSKEEP_AGENT_RUNNER` | none | Optional external agent runner command. If unset, a "Run live now" run is executed in-process with automatic failover across the client's connected keys (see [`providers.js`](providers.js)) instead of staying queued for manual completion. |
 
@@ -60,6 +61,25 @@ there.
   `OPSKEEP_ADMIN_PASSWORD` immediately. Existing signed-in sessions keep working — a
   password change doesn't force a re-login on this or other devices.
 
+## Incident queue
+
+Open **Incident queue** in the admin dashboard. Failed OpsKeep agent runs appear from
+the registry automatically. Log deployment failures, domain renewals, billing
+notices, or other external signals with a short evidence summary, an optional
+HTTPS source link, a due date, and a suggested next step or owner. External notices
+are entered manually; this feature does not connect Gmail, GitHub, or a registrar.
+
+Incidents sort by priority, then earliest due date. Reuse the same category,
+source, and event reference to deduplicate notifications; without a reference,
+the title is used. Use a distinct reference for a distinct occurrence. Duplicate
+submissions do not replace the evidence or change the review state. Acknowledge,
+resolve, or reopen an item; those actions only record a local decision. They do not
+affect the underlying run, contact anyone, or pay a bill.
+
+The incident file is separate so writes from the shared MCP registry do not
+overwrite review decisions. Keep the dashboard single-instance and don't paste
+secrets, card details, or signed payment links into evidence.
+
 ## API surface
 
 All routes below require a signed-in session except `/api/login`.
@@ -70,6 +90,7 @@ All routes below require a signed-in session except `/api/login`.
 | `POST /api/login` / `POST /api/logout` | Session auth |
 | `POST /api/settings/password` | Change the login password |
 | `GET/POST /api/clients`, `GET/PATCH /api/clients/:id` | Client CRUD |
+| `GET/POST /api/incidents`, `PATCH /api/incidents/:id` | List, log, or update the local review state for an incident |
 | `GET /api/providers` | Provider/model catalog for the key-add pickers |
 | `POST /api/clients/:id/keys` | Add a key (encrypted) |
 | `POST /api/clients/:id/keys/:keyId/verify` | Live-verify a key |

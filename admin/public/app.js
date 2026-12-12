@@ -10,6 +10,10 @@ const state = {
   refreshTimers: [],
   providers: [],
   pricing: {},
+  incidents: [],
+  incidentError: "",
+  incidentLoaded: false,
+  incidentRequest: 0,
 };
 
 const KEY_STATUS_LABEL = {
@@ -103,6 +107,114 @@ function populateModelSelect(select, providerId) {
     .join("")}`;
 }
 
+/* ---------- incident review ---------- */
+
+const INCIDENT_KIND = { deployment: "Deployment", domain: "Domain", invoice: "Invoice or payment", agent: "Agent run", other: "Other" };
+const INCIDENT_STATUS = { open: "Needs review", acknowledged: "Acknowledged", resolved: "Resolved" };
+const INCIDENT_PRIORITY = { high: "High", medium: "Medium", low: "Low" };
+
+function incidentLink(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch { return ""; }
+}
+
+async function loadIncidents() {
+  const request = ++state.incidentRequest;
+  try {
+    const { incidents } = await api("/api/incidents");
+    if (request !== state.incidentRequest) return;
+    state.incidents = Array.isArray(incidents) ? incidents : [];
+    state.incidentError = "";
+  } catch (error) {
+    if (request !== state.incidentRequest) return;
+    state.incidentError = error.message;
+  }
+  state.incidentLoaded = true;
+  renderIncidents();
+  if (state.view === "overview") renderOverview();
+}
+
+function renderIncidents() {
+  const list = $("#incident-list");
+  const status = $("#incident-summary");
+  if (!state.incidentLoaded) { status.textContent = "Loading incidents…"; return; }
+  if (state.incidentError) {
+    status.textContent = `Could not load the incident queue. ${state.incidentError}`;
+    list.replaceChildren();
+    return;
+  }
+  const filter = $("#incident-filter").value;
+  const items = state.incidents.filter((item) =>
+    filter === "all" || (filter === "active" ? item.status !== "resolved" : item.status === filter));
+  const count = state.incidents.filter((item) => item.status === "open").length;
+  status.textContent = `${count} need review · ${items.length} shown`;
+  if (!items.length) {
+    list.innerHTML = '<div class="empty-state"><strong>No incidents in this view.</strong><p>Failed OpsKeep runs and the notices you log show up here.</p></div>';
+    return;
+  }
+  list.innerHTML = items.map((item) => {
+    const link = incidentLink(item.sourceUrl);
+    const actions = item.status === "open" ? [["acknowledged", "Acknowledge"], ["resolved", "Mark resolved"]] :
+      item.status === "acknowledged" ? [["resolved", "Mark resolved"], ["open", "Reopen"]] : [["open", "Reopen"]];
+    return `<article class="incident-row">
+      <div class="incident-row-head">
+        <div><div class="incident-meta">
+          <span class="incident-priority incident-priority-${esc(item.severity)}">${esc(INCIDENT_PRIORITY[item.severity] || "Unknown")} priority</span>
+          <span>${esc(INCIDENT_KIND[item.kind] || "Other")}</span><span>${esc(INCIDENT_STATUS[item.status] || item.status)}</span>
+        </div><h3>${esc(item.title)}</h3></div>
+        ${item.dueDate ? `<span class="incident-date">Due <time datetime="${esc(item.dueDate)}">${esc(item.dueDate)}</time></span>` : ""}
+      </div>
+      <p><strong>Evidence:</strong> ${esc(item.evidence)}</p>
+      <p><strong>Next step:</strong> ${esc(item.nextStep)}${item.owner ? ` · <strong>Suggested owner:</strong> ${esc(item.owner)}` : ""}</p>
+      <div class="incident-row-foot">
+        <div class="incident-source">${esc(item.source)}${item.reference ? ` · <span class="mono">${esc(item.reference)}</span>` : ""}
+          ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open source</a>` : ""}
+          ${item.kind === "agent" ? ' · <button class="text-button" type="button" data-incident-run>View runs</button>' : ""}
+        </div>
+        <div class="incident-actions">${actions.map(([value,label]) => `<button class="btn btn-ghost btn-sm" type="button" data-incident-id="${esc(item.id)}" data-incident-status="${value}">${label}</button>`).join("")}</div>
+      </div>
+    </article>`;
+  }).join("");
+}
+
+function wireIncidentQueue() {
+  const form = $("#incident-form");
+  const toggle = $("#incident-toggle");
+  wireFormToggle(toggle, form, "Log a signal", "Close form");
+  $("#incident-filter").addEventListener("change", renderIncidents);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      const result = await api("/api/incidents", { method: "POST", body: Object.fromEntries(new FormData(form)) });
+      showToast(result.duplicate ? "Already in the queue. Existing review kept." : "Signal added to the queue.", "success");
+      form.reset();
+      form.hidden = true;
+      toggle.textContent = "Log a signal";
+      toggle.setAttribute("aria-expanded", "false");
+      await loadIncidents();
+      toggle.focus();
+    } catch (error) { showToast(error.message); }
+    finally { submit.disabled = false; }
+  });
+  $("#incident-list").addEventListener("click", async (event) => {
+    if (event.target.closest("[data-incident-run]")) { showView("runs"); renderRuns(); return; }
+    const button = event.target.closest("[data-incident-id]");
+    if (!button) return;
+    const { incidentId, incidentStatus } = button.dataset;
+    button.closest(".incident-actions").querySelectorAll("button").forEach((item) => { item.disabled = true; });
+    try {
+      await api(`/api/incidents/${encodeURIComponent(incidentId)}`, { method: "PATCH", body: { status: incidentStatus } });
+      showToast(`Incident ${incidentStatus === "open" ? "reopened" : incidentStatus}.`, "success");
+      await loadIncidents();
+      $("#incident-filter").focus();
+    } catch (error) { showToast(error.message); renderIncidents(); }
+  });
+}
+
 /* ---------- client helpers ---------- */
 
 function clientCached(id) {
@@ -127,6 +239,7 @@ function showView(name) {
     else l.removeAttribute("aria-current");
   });
   closeDrawer();
+  if (name === "incidents") void loadIncidents();
 }
 
 async function openClient(id) {
@@ -175,7 +288,13 @@ function renderOverview() {
     metricCard("Open runs", activeRuns, activeRuns ? "queued or in progress" : "nothing waiting"),
   ].join("");
 
-  const attention = [];
+  const pending = state.incidents.filter((item) => item.status === "open");
+  const attention = pending.map((item) => ({
+    tone: item.severity === "high" ? "warn" : "neutral",
+    title: item.title,
+    detail: [item.source, item.dueDate && `Due ${item.dueDate}`].filter(Boolean).join(" · "),
+    view: "incidents",
+  }));
   state.clients.forEach((client) => {
     const left = Number(client.remaining) || 0;
     if (left <= 10) attention.push({ tone: "warn", title: `${client.name} is low on credits`, detail: `${left} credits remaining`, view: "client", id: client.id });
@@ -187,7 +306,7 @@ function renderOverview() {
   $("#attention-count").textContent = attention.length;
   $("#attention-list").innerHTML = attention.length
     ? attention.slice(0, 6).map((item) => `<button class="attention-item" data-attention-view="${item.view}" data-client-id="${esc(item.id || "")}"><span class="attention-dot ${item.tone}"></span><span><strong>${esc(item.title)}</strong><small>${esc(item.detail)}</small></span><b aria-hidden="true">&rarr;</b></button>`).join("")
-    : `<div class="empty-state"><span class="empty-mark">&#10003;</span><strong>Everything is in order.</strong><p>Low balances, missing keys, and queued runs will appear here.</p></div>`;
+    : `<div class="empty-state"><span class="empty-mark">&#10003;</span><strong>${state.incidentError ? "Incident queue unavailable." : "Nothing waiting here."}</strong><p>Incidents, low balances, missing keys, and queued runs appear here.</p></div>`;
 
   const recent = state.runs.slice(0, 5);
   $("#overview-activity").innerHTML = recent.length
@@ -551,6 +670,7 @@ async function refreshRunState() {
   await Promise.all([loadClients(), loadRuns()]);
   renderOverview();
   if (state.view === "runs") renderRuns();
+  if (state.view === "overview" || state.view === "incidents") void loadIncidents();
   if (state.view === "client" && state.currentClientId) renderClient(state.currentClientId);
 }
 
@@ -668,6 +788,8 @@ async function boot() {
   renderClients();
   renderRuns();
   renderOverview();
+  wireIncidentQueue();
+  void loadIncidents();
   $("#overview-date").textContent = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date());
 
   // sidebar nav
